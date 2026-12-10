@@ -21,8 +21,6 @@ with col1:
     st.write( "Track notifications, site observations, ")
     st.page_link(
         "pages/1_Notifications_Site_Observations.py",
-        label="Open Notifications Dashboard",
-        icon="📋",
         use_container_width=True
     )
 
@@ -34,8 +32,6 @@ with col2:
     )
     st.page_link(
         "pages/2_Material_Procurement_Status.py",
-        label="Open Procurement Dashboard",
-        icon="📦",
         use_container_width=True
     )
 
@@ -47,8 +43,6 @@ with col3:
     )
     st.page_link(
         "pages/3_SAP_Notifications_Analysis.py",
-        label="Open SAP Analysis Dashboard",
-        icon="📊",
         use_container_width=True
     )
 
