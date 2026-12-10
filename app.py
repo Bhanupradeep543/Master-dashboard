@@ -1,37 +1,72 @@
 import streamlit as st
 
 st.set_page_config(
-    page_title="NTPC Korba | Maintenance Dashboard",
+    page_title="NTPC Korba Dashboard",
     page_icon="🏭",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="expanded"
 )
 
 st.title("🏭 NTPC KORBA")
-st.subheader("Maintenance planning, Procurement & Reliability Dashboard")
+st.subheader("Maintenance, Procurement & Reliability Dashboard")
 
 st.markdown("---")
-st.info("Select a module from the navigation panel on the left. Upload the latest Excel/CSV file separately on each page.")
 
-c1, c2, c3 = st.columns(3)
-with c1:
+st.info("Select any module below to access its dashboard.")
+
+col1, col2, col3 = st.columns(3)
+
+with col1:
     st.markdown("### 📋 Notifications & Site Observations")
-    st.write("Track observations, action status, responsible agencies, ageing and closure trends.")
-with c2:
+    st.write(
+        "Track notifications, site observations, "
+        "responsible agencies, pending actions and closure."
+    )
+    st.page_link(
+        "pages/1_Notifications_Site_Observations.py",
+        label="Open Notifications Dashboard",
+        icon="📋",
+        use_container_width=True
+    )
+
+with col2:
     st.markdown("### 📦 Material Procurement")
-    st.write("Review PR/PO status, delivery progress, pending materials and procurement ageing.")
-with c3:
+    st.write(
+        "Monitor PR, PO, material delivery, "
+        "pending procurement and vendor status."
+    )
+    st.page_link(
+        "pages/2_Material_Procurement_Status.py",
+        label="Open Procurement Dashboard",
+        icon="📦",
+        use_container_width=True
+    )
+
+with col3:
     st.markdown("### 📊 SAP Notification Analysis")
-    st.write("Compare plants, analyse defect categories, identify repeated equipment and estimate next defect dates.")
+    st.write(
+        "Analyse plant-wise defects, equipment failures, "
+        "yearly trends and estimated next defects."
+    )
+    st.page_link(
+        "pages/3_SAP_Notifications_Analysis.py",
+        label="Open SAP Analysis Dashboard",
+        icon="📊",
+        use_container_width=True
+    )
 
 st.markdown("---")
-st.subheader("How to use")
-st.markdown("""
-1. Open the required module from the left navigation panel.
-2. Upload that module's latest Excel (`.xlsx`) or CSV (`.csv`) file.
-3. Review the detected columns and choose filters where available.
-4. Download the filtered records when required.
 
-**Data handling:** Files are processed in the active Streamlit session. Upload a new file whenever you want to refresh a page. The three pages do not share or overwrite each other's uploaded data.
+st.subheader("How to use")
+
+st.markdown("""
+1. Select one of the three dashboards above.
+2. Upload the respective Excel or CSV file.
+3. Review KPIs, trends and filtered records.
+4. Download reports whenever required.
+
+**Data refresh:** Upload a new Excel file whenever you want to refresh the dashboard.
 """)
-st.caption("NTPC Korba | Maintenance & Reliability")
+
+st.markdown("---")
+st.caption("NTPC Korba | Maintenance & Reliability Dashboard")
