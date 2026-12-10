@@ -3,7 +3,7 @@
 A Streamlit multipage application with three independent manual-upload modules:
 
 1. Notifications & Site Observations
-2. Material Procurement Status
+2. Maintenance history
 3. SAP Notifications Analysis
 
 ## Repository structure
