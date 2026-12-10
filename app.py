@@ -21,6 +21,7 @@ with col1:
     st.write( "Track notifications, site observations, ")
     st.page_link(
         "pages/1_Notifications_Site_Observations.py",
+        label="click here",
         use_container_width=True
     )
 
@@ -32,6 +33,7 @@ with col2:
     )
     st.page_link(
         "pages/2_Material_Procurement_Status.py",
+        label="click here",
         use_container_width=True
     )
 
@@ -43,6 +45,7 @@ with col3:
     )
     st.page_link(
         "pages/3_SAP_Notifications_Analysis.py",
+        label="click here",
         use_container_width=True
     )
 
