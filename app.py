@@ -8,8 +8,7 @@ st.set_page_config(
 )
 
 st.title("🏭 NTPC KORBA")
-st.subheader("Maintenance, Procurement & Reliability Dashboard")
-st.caption("Manual Excel upload | Independent data source for each module")
+st.subheader("Maintenance planning, Procurement & Reliability Dashboard")
 
 st.markdown("---")
 st.info("Select a module from the navigation panel on the left. Upload the latest Excel/CSV file separately on each page.")
