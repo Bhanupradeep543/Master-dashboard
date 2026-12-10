@@ -8,7 +8,7 @@ st.set_page_config(
 )
 
 st.title("🏭 NTPC KORBA")
-st.subheader("Maintenance planning, Procurement & Reliability Dashboard")
+st.subheader("Maintenance planning & Reliability Dashboard")
 
 st.markdown("---")
 
@@ -26,13 +26,13 @@ with col1:
     )
 
 with col2:
-    st.markdown("### 📦 Material Procurement")
+    st.markdown("### 📦 Maintenance record")
     st.write(
-        "Monitor PR, PO, material delivery, "
-        "pending procurement and vendor status."
+        "Monitor equipment, "
+        "maintain the data and improve further."
     )
     st.page_link(
-        "pages/2_Material_Procurement_Status.py",
+        "pages/2_maintenance_Status.py",
         label="click here",
         use_container_width=True
     )
