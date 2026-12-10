@@ -8,7 +8,7 @@ st.set_page_config(
 )
 
 st.title("🏭 NTPC KORBA")
-st.subheader("Maintenance, Procurement & Reliability Dashboard")
+st.subheader("Maintenance planning, Procurement & Reliability Dashboard")
 
 st.markdown("---")
 
@@ -18,10 +18,7 @@ col1, col2, col3 = st.columns(3)
 
 with col1:
     st.markdown("### 📋 Notifications & Site Observations")
-    st.write(
-        "Track notifications, site observations, "
-        "responsible agencies, pending actions and closure."
-    )
+    st.write( "Track notifications, site observations, ")
     st.page_link(
         "pages/1_Notifications_Site_Observations.py",
         label="Open Notifications Dashboard",
@@ -57,16 +54,3 @@ with col3:
 
 st.markdown("---")
 
-st.subheader("How to use")
-
-st.markdown("""
-1. Select one of the three dashboards above.
-2. Upload the respective Excel or CSV file.
-3. Review KPIs, trends and filtered records.
-4. Download reports whenever required.
-
-**Data refresh:** Upload a new Excel file whenever you want to refresh the dashboard.
-""")
-
-st.markdown("---")
-st.caption("NTPC Korba | Maintenance & Reliability Dashboard")
