@@ -10,8 +10,8 @@ from sklearn.ensemble import (
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
 
-st.set_page_config(page_title="ID Fan Vibration Forecast", page_icon="📈", layout="wide")
-st.title("📈 ID Fan Vibration Forecasting")
+st.set_page_config(page_title="Vibration Forecast", page_icon="📈", layout="wide")
+st.title("📈 Vibration Forecasting")
 st.caption("12-month monthly forecast with five ML models and chronological 80:20 validation.")
 
 
