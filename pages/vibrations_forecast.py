@@ -1,4 +1,3 @@
-import io
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -13,81 +12,63 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
 st.set_page_config(page_title="ID Fan Vibration Forecast", page_icon="📈", layout="wide")
 st.title("📈 ID Fan Vibration Forecasting")
-st.caption("Five-model comparison using chronological 80:20 train-test split.")
+st.caption("12-month monthly forecast with five ML models and chronological 80:20 validation.")
 
-# The supplied workbook has two title rows and no conventional column headers.
-# Relevant Excel columns: C=description, E=measurement point, F=unit,
-# H=measurement date, K=measured vibration value.
+
+# Workbook layout: C=description, E=measurement point, F=unit, H=date, K=value.
 def read_vibration_file(uploaded_file, sheet_name):
     uploaded_file.seek(0)
-    df = pd.read_excel(uploaded_file, sheet_name=sheet_name, header=None, skiprows=2)
-    if df.shape[1] < 11:
-        raise ValueError("The selected sheet does not contain the expected Excel columns.")
+    raw_df = pd.read_excel(uploaded_file, sheet_name=sheet_name, header=None, skiprows=2)
+    if raw_df.shape[1] < 11:
+        raise ValueError("Expected vibration data in Excel columns C, E, F, H and K.")
 
-    data = pd.DataFrame({
-        "Description": df.iloc[:, 2],
-        "Measurement Point": df.iloc[:, 4],
-        "Unit": df.iloc[:, 5],
-        "Date_Raw": df.iloc[:, 7],
-        "Vibration": pd.to_numeric(df.iloc[:, 10], errors="coerce")
+    df = pd.DataFrame({
+        "Description": raw_df.iloc[:, 2],
+        "Measurement Point": raw_df.iloc[:, 4],
+        "Unit": raw_df.iloc[:, 5],
+        "Raw Date": raw_df.iloc[:, 7],
+        "Vibration": pd.to_numeric(raw_df.iloc[:, 10], errors="coerce")
     })
 
-    # Convert SAP date format YYYYMMDD; also accept Excel/date-formatted cells.
-    raw = data["Date_Raw"]
-    sap_dates = pd.to_datetime(raw.astype("Int64").astype(str), format="%Y%m%d", errors="coerce")
-    normal_dates = pd.to_datetime(raw, errors="coerce", dayfirst=True)
-    data["Date"] = sap_dates.fillna(normal_dates)
+    raw_date = df["Raw Date"]
+    sap_date = pd.to_datetime(
+        pd.to_numeric(raw_date, errors="coerce").astype("Int64").astype(str),
+        format="%Y%m%d", errors="coerce"
+    )
+    normal_date = pd.to_datetime(raw_date, errors="coerce", dayfirst=True)
+    df["Date"] = sap_date.fillna(normal_date)
 
-    data = data[
-        data["Description"].astype(str).str.contains(r"Vib\.", case=False, na=False)
-        & data["Measurement Point"].notna()
-        & data["Unit"].isin(["mm/s", "µm", "um"])
-        & data["Date"].notna()
-        & data["Vibration"].notna()
+    df = df[
+        df["Description"].astype(str).str.contains(r"Vib\.", case=False, na=False)
+        & df["Measurement Point"].notna()
+        & df["Unit"].astype(str).str.strip().isin(["mm/s", "µm", "um"])
+        & df["Date"].notna()
+        & df["Vibration"].notna()
     ].copy()
 
-    data["Measurement Point"] = data["Measurement Point"].astype(str).str.strip().str.strip('"')
-    data["Unit"] = data["Unit"].replace({"um": "µm"})
-    data = data.sort_values("Date")
-    return data
+    df["Measurement Point"] = (
+        df["Measurement Point"].astype(str).str.strip().str.strip('"')
+    )
+    df["Unit"] = df["Unit"].astype(str).str.strip().replace({"um": "µm"})
+    return df.sort_values("Date")
 
 
 def build_features(series):
-    """Features for predicting each reading from earlier readings only."""
+    """All predictors use current or earlier history only."""
     x = pd.DataFrame(index=series.index)
-    for lag in (1, 2, 3):
+    for lag in (1, 2, 3, 6, 12):
         x[f"lag_{lag}"] = series.shift(lag)
     x["rolling_mean_3"] = series.shift(1).rolling(3).mean()
+    x["rolling_mean_6"] = series.shift(1).rolling(6).mean()
     x["rolling_std_3"] = series.shift(1).rolling(3).std()
     x["month_sin"] = np.sin(2 * np.pi * series.index.month / 12)
     x["month_cos"] = np.cos(2 * np.pi * series.index.month / 12)
-    x["elapsed_days"] = (series.index - series.index[0]).days
+    x["trend"] = np.arange(len(series))
     return x
 
 
-def evaluate_and_forecast(selected_data):
-    # One value per measurement date; duplicate entries are averaged.
-    series = selected_data.groupby("Date")["Vibration"].mean().sort_index()
-    series.index = pd.DatetimeIndex(series.index)
-
-    if len(series) < 15:
-        return None, None, None, "At least 15 dated readings are recommended."
-
-    X = build_features(series)
-    valid = X.notna().all(axis=1)
-    X, y = X.loc[valid], series.loc[valid]
-
-    if len(X) < 12:
-        return None, None, None, "Not enough usable readings after creating lag features."
-
-    split = int(len(X) * 0.80)
-    if split < 5 or len(X) - split < 2:
-        return None, None, None, "Not enough readings for an 80:20 train-test split."
-
-    X_train, X_test = X.iloc[:split], X.iloc[split:]
-    y_train, y_test = y.iloc[:split], y.iloc[split:]
-
-    models = {
+def get_models():
+    return {
         "Ridge Regression": Ridge(alpha=1.0),
         "Random Forest": RandomForestRegressor(
             n_estimators=200, max_depth=5, min_samples_leaf=2,
@@ -107,126 +88,218 @@ def evaluate_and_forecast(selected_data):
         )
     }
 
+
+def recursive_forecast(model, history, periods=12):
+    """Predict 12 future monthly averages; each prediction feeds the next month."""
+    values = history.astype(float).copy()
+    future_dates = pd.date_range(
+        values.index[-1] + pd.offsets.MonthBegin(1),
+        periods=periods, freq="MS"
+    )
+    predictions = []
+
+    for date in future_dates:
+        row = {
+            "lag_1": values.iloc[-1],
+            "lag_2": values.iloc[-2],
+            "lag_3": values.iloc[-3],
+            "lag_6": values.iloc[-6],
+            "lag_12": values.iloc[-12],
+            "rolling_mean_3": values.iloc[-3:].mean(),
+            "rolling_mean_6": values.iloc[-6:].mean(),
+            "rolling_std_3": values.iloc[-3:].std(),
+            "month_sin": np.sin(2 * np.pi * date.month / 12),
+            "month_cos": np.cos(2 * np.pi * date.month / 12),
+            "trend": len(values)
+        }
+        next_value = max(0.0, float(model.predict(pd.DataFrame([row]))[0]))
+        predictions.append(next_value)
+        values.loc[date] = next_value
+
+    return pd.DataFrame({
+        "Month": future_dates.strftime("%b-%Y"),
+        "Forecast Vibration": np.round(predictions, 3)
+    })
+
+
+def evaluate_and_forecast(selected_data):
+    # Convert irregular inspection readings to one monthly average per month.
+    monthly = (
+        selected_data.set_index("Date")["Vibration"]
+        .sort_index().resample("MS").mean()
+    )
+    if monthly.notna().sum() < 18:
+        return None, None, None, "At least 18 months containing actual readings are recommended."
+
+    # Fill months without inspection readings for a continuous monthly time series.
+    monthly = monthly.interpolate(method="time", limit_direction="both")
+    X = build_features(monthly)
+    valid = X.notna().all(axis=1)
+    X, y = X.loc[valid], monthly.loc[valid]
+
+    if len(X) < 15:
+        return None, None, None, "Insufficient usable monthly observations after lag creation."
+
+    split = int(len(X) * 0.80)
+    if split < 8 or len(X) - split < 3:
+        return None, None, None, "Insufficient observations for a meaningful chronological 80:20 split."
+
+    X_train, X_test = X.iloc[:split], X.iloc[split:]
+    y_train, y_test = y.iloc[:split], y.iloc[split:]
+    models = get_models()
     results, test_predictions = [], {}
+
     for name, model in models.items():
-        model.fit(X_train, y_train)
-        pred = np.maximum(model.predict(X_test), 0)
-        mae = mean_absolute_error(y_test, pred)
-        rmse = np.sqrt(mean_squared_error(y_test, pred))
-        denominator = np.abs(y_test.to_numpy()) + np.abs(pred)
-        smape = np.mean(200 * np.abs(y_test.to_numpy() - pred) /
-                        np.maximum(denominator, 1e-8))
-        r2 = r2_score(y_test, pred) if len(y_test) > 1 else np.nan
+        try:
+            model.fit(X_train, y_train)
+            pred = np.maximum(model.predict(X_test), 0)
+            actual = y_test.to_numpy()
+            mae = mean_absolute_error(actual, pred)
+            rmse = np.sqrt(mean_squared_error(actual, pred))
+            smape = np.mean(
+                200 * np.abs(actual - pred) /
+                np.maximum(np.abs(actual) + np.abs(pred), 1e-8)
+            )
+            r2 = r2_score(actual, pred) if len(actual) > 1 else np.nan
 
-        results.append({
-            "Model": name,
-            "MAE": round(mae, 3),
-            "RMSE": round(rmse, 3),
-            "sMAPE (%)": round(smape, 2),
-            "sMAPE Score (%)": round(max(0, 100 - smape / 2), 2),
-            "R²": round(r2, 3)
-        })
-        test_predictions[name] = pred
+            results.append({
+                "Model": name,
+                "MAE": round(mae, 3),
+                "RMSE": round(rmse, 3),
+                "sMAPE (%)": round(smape, 2),
+                "Model Accuracy Score (%)": round(max(0, 100 - smape / 2), 2),
+                "R²": round(r2, 3)
+            })
+            test_predictions[name] = pred
+        except Exception as exc:
+            st.warning(f"{name} could not be evaluated: {exc}")
 
-    # Select lowest test MAE, then refit that model on all available observations.
-    best_result = min(results, key=lambda row: row["MAE"])
-    best_model = models[best_result["Model"]]
+    if not results:
+        return None, None, None, "All models failed. Check the selected measurement data."
+
+    # Select the model with the lowest held-out test MAE.
+    best_result = min(results, key=lambda item: item["MAE"])
+    best_name = best_result["Model"]
+    best_model = get_models()[best_name]
     best_model.fit(X, y)
 
-    # Forecast the next measurement, using the median historical measurement interval.
-    gaps = series.index.to_series().diff().dt.days.dropna()
-    next_date = series.index[-1] + pd.Timedelta(days=max(1, round(gaps.median())))
-    future_values = {
-        "lag_1": series.iloc[-1],
-        "lag_2": series.iloc[-2],
-        "lag_3": series.iloc[-3],
-        "rolling_mean_3": series.iloc[-3:].mean(),
-        "rolling_std_3": series.iloc[-3:].std(),
-        "month_sin": np.sin(2 * np.pi * next_date.month / 12),
-        "month_cos": np.cos(2 * np.pi * next_date.month / 12),
-        "elapsed_days": (next_date - series.index[0]).days
-    }
-    future_X = pd.DataFrame([future_values], columns=X.columns)
-    forecast_value = max(0, float(best_model.predict(future_X)[0]))
+    # Generate the next 12 monthly values recursively.
+    forecast = recursive_forecast(best_model, monthly, periods=12)
+    forecast.insert(0, "Forecast Month No.", range(1, 13))
 
-    comparison = pd.DataFrame({
-        "Date": y_test.index,
-        "Actual": y_test.to_numpy(),
-        "Predicted": test_predictions[best_result["Model"]]
-    }).set_index("Date")
+    test_comparison = pd.DataFrame({
+        "Month": y_test.index.strftime("%b-%Y"),
+        "Actual": y_test.to_numpy().round(3),
+        "Predicted": np.round(test_predictions[best_name], 3)
+    })
 
-    forecast = {
-        "Best Model": best_result["Model"],
-        "Next Measurement Date (estimated)": next_date.strftime("%d-%m-%Y"),
-        "Forecast Vibration": round(forecast_value, 3),
-        "Unit": selected_data["Unit"].iloc[0],
+    summary = {
+        "Best Model": best_name,
+        "Training Months": len(X_train),
+        "Testing Months": len(X_test),
+        "Train/Test Split": "80% / 20%",
         "Test MAE": best_result["MAE"],
         "Test RMSE": best_result["RMSE"],
-        "sMAPE Score (%)": best_result["sMAPE Score (%)"]
+        "Model Accuracy Score (%)": best_result["Model Accuracy Score (%)"],
+        "R²": best_result["R²"]
     }
-    return pd.DataFrame(results).sort_values("MAE"), comparison, forecast, None
+    return (
+        pd.DataFrame(results).sort_values("MAE"),
+        test_comparison,
+        (forecast, summary),
+        None
+    )
 
+
+# --------------------------- STREAMLIT APP ---------------------------
 
 uploaded = st.file_uploader("Upload ID Fan vibration Excel workbook", type=["xlsx"])
 if uploaded:
     try:
         excel = pd.ExcelFile(uploaded)
-        sheet = st.selectbox("Select worksheet", excel.sheet_names)
-        data = read_vibration_file(uploaded, sheet)
+        sheet_name = st.selectbox("Select worksheet", excel.sheet_names)
+        data = read_vibration_file(uploaded, sheet_name)
 
         if data.empty:
-            st.error("No valid vibration readings found. Check the worksheet and Excel column layout.")
+            st.error("No valid vibration readings found. Check the worksheet and column layout.")
             st.stop()
 
-        st.success(f"Loaded {len(data):,} vibration readings from {data['Date'].nunique()} measurement dates.")
-        st.caption("Workbook mapping used: C = description, E = measurement point, F = unit, H = date, K = vibration value.")
+        st.success(
+            f"Loaded {len(data):,} readings across "
+            f"{data['Date'].nunique()} inspection dates."
+        )
+        st.caption(
+            "Excel mapping: C = description, E = measurement point, "
+            "F = unit, H = date, K = vibration value."
+        )
 
-        point_options = sorted(data["Measurement Point"].unique())
-        selected_point = st.selectbox("Select measurement point", point_options)
-        unit_options = sorted(data.loc[data["Measurement Point"] == selected_point, "Unit"].unique())
-        selected_unit = st.selectbox("Select vibration unit", unit_options)
+        measurement_point = st.selectbox(
+            "Select measurement point", sorted(data["Measurement Point"].unique())
+        )
+        units = sorted(data.loc[
+            data["Measurement Point"] == measurement_point, "Unit"
+        ].unique())
+        unit = st.selectbox("Select vibration unit", units)
 
-        selected_data = data[
-            (data["Measurement Point"] == selected_point) &
-            (data["Unit"] == selected_unit)
+        selected = data[
+            (data["Measurement Point"] == measurement_point) &
+            (data["Unit"] == unit)
         ].sort_values("Date")
 
-        st.subheader(f"Historical vibration readings – {selected_point} ({selected_unit})")
-        st.line_chart(selected_data.groupby("Date")["Vibration"].mean())
+        st.subheader(f"Historical monthly vibration – {measurement_point} ({unit})")
+        history = selected.set_index("Date")["Vibration"].resample("MS").mean()
+        st.line_chart(history)
 
-        if st.button("Run 5-model forecast", type="primary"):
-            metrics, comparison, forecast, error = evaluate_and_forecast(selected_data)
+        if st.button("Generate next 12-month forecast", type="primary"):
+            metrics, comparison, output, error = evaluate_and_forecast(selected)
+
             if error:
                 st.warning(error)
             else:
-                st.subheader("Model performance – chronological 80:20 split")
+                forecast, summary = output
+
+                st.subheader("Five-model performance – chronological 80:20 split")
                 st.dataframe(metrics, use_container_width=True, hide_index=True)
 
-                st.subheader("Best model forecast")
-                c1, c2, c3 = st.columns(3)
-                c1.metric("Selected model", forecast["Best Model"])
-                c2.metric("Forecast vibration", f"{forecast['Forecast Vibration']} {selected_unit}")
-                c3.metric("Estimated next reading", forecast["Next Measurement Date (estimated)"])
-
-                st.write({
-                    "Test MAE": forecast["Test MAE"],
-                    "Test RMSE": forecast["Test RMSE"],
-                    "sMAPE-based score": f"{forecast['sMAPE Score (%)']}%"
-                })
-
-                st.subheader("Actual vs predicted – test dataset")
-                st.line_chart(comparison)
-
+                st.subheader("Best model and validation performance")
+                c1, c2, c3, c4 = st.columns(4)
+                c1.metric("Best model", summary["Best Model"])
+                c2.metric("Accuracy score", f"{summary['Model Accuracy Score (%)']}%")
+                c3.metric("Test MAE", f"{summary['Test MAE']} {unit}")
+                c4.metric("Test RMSE", f"{summary['Test RMSE']} {unit}")
                 st.caption(
-                    "The displayed sMAPE Score is a comparative error-derived score, not conventional "
-                    "classification accuracy. MAE and RMSE are in the selected vibration unit; lower "
-                    "values indicate better predictions. Test predictions use actual preceding readings "
-                    "(one-step-ahead evaluation). The next value is a forecast, not an alarm limit."
+                    f"Training observations: {summary['Training Months']} months | "
+                    f"Testing observations: {summary['Testing Months']} months | "
+                    f"Split: {summary['Train/Test Split']} | R²: {summary['R²']}"
                 )
 
-                csv = metrics.to_csv(index=False).encode("utf-8")
-                st.download_button("Download model comparison (CSV)", csv,
-                                   "vibration_model_comparison.csv", "text/csv")
+                st.subheader("📅 Month-wise vibration forecast – next 12 months")
+                st.dataframe(forecast, use_container_width=True, hide_index=True)
+                st.line_chart(forecast.set_index("Month")[["Forecast Vibration"]])
+
+                st.subheader("Actual vs predicted – 20% test period")
+                st.line_chart(comparison.set_index("Month"))
+
+                st.download_button(
+                    "Download 12-month forecast CSV",
+                    forecast.to_csv(index=False).encode("utf-8"),
+                    "ID_Fan_12_Month_Vibration_Forecast.csv",
+                    "text/csv"
+                )
+                st.download_button(
+                    "Download model performance CSV",
+                    metrics.to_csv(index=False).encode("utf-8"),
+                    "ID_Fan_Model_Performance.csv",
+                    "text/csv"
+                )
+
+                st.info(
+                    "The forecast is for monthly average vibration, not maximum instantaneous "
+                    "vibration. Missing months are time-interpolated. The 12-month forecast is "
+                    "recursive, so uncertainty generally increases further into the forecast horizon. "
+                    "The displayed accuracy is an sMAPE-derived comparison score, not conventional "
+                    "classification accuracy. Apply approved vibration alarm/trip limits separately."
+                )
 
     except Exception as exc:
         st.error(f"Unable to process workbook: {exc}")
