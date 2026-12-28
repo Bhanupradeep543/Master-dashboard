@@ -10,6 +10,9 @@ from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, 
 from reportlab.lib import colors
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.enums import TA_CENTER
+from sklearn.linear_model import LinearRegression, Ridge
+from sklearn.ensemble import RandomForestRegressor, ExtraTreesRegressor, GradientBoostingRegressor, HistGradientBoostingRegressor
+from sklearn.metrics import mean_absolute_error, mean_squared_error
 
 st.set_page_config(page_title="NTPC SAP Notifications Analysis", page_icon="📊", layout="wide")
 st.title("🏭 NTPC SAP Notifications Analysis")
@@ -344,40 +347,45 @@ eq = plant_df["equipment"].value_counts().rename_axis("Equipment").reset_index(n
 eq["Interval (weeks)"] = np.where(eq["Count"] > 0, (520 / eq["Count"]).round().astype(int), 0)
 st.dataframe(eq.head(20), use_container_width=True, hide_index=True)
 
-st.subheader(f"🔮 Equipment Defect Forecast – {selected_plant}")
+st.subheader(f"🔮 Multi-Model Equipment Defect Forecast – {selected_plant}")
 selected_eq = st.multiselect(
-    "Select equipment for estimated next-defect date",
-    eq["Equipment"].tolist(),
+    "Select equipment for defect forecasting", eq["Equipment"].tolist(),
     key=f"sap_eq_forecast_{selected_plant}"
 )
 
-forecasts = []
+model_results, forecasts = [], []
 for equipment in selected_eq:
-    dates = plant_df.loc[plant_df["equipment"] == equipment, "Notif.date"].dropna().sort_values()
-    if len(dates) > 1:
-        gap = dates.diff().dt.days.dropna().mean()
-        last = dates.max()
-        forecasts.append({
-            "Equipment": equipment,
-            "Defects": len(dates),
-            "Average Gap (days)": round(gap, 1),
-            "Last Defect": last.strftime("%d-%m-%Y"),
-            "Estimated Next Defect": (last + pd.Timedelta(days=gap)).strftime("%d-%m-%Y"),
-        })
+    results, forecast = forecast_equipment(plant_df, equipment)
+    if results:
+        model_results.extend(results)
+        forecasts.append(forecast)
+    else:
+        st.warning(f"{equipment}: Insufficient historical data for model training/testing.")
 
-if forecasts:
+if model_results:
+    performance = pd.DataFrame(model_results).sort_values(["Equipment", "MAE"])
+    st.subheader("📊 Model-wise Forecast Performance (Chronological 80:20 Split)")
+    st.dataframe(performance, use_container_width=True, hide_index=True)
+
+    st.subheader("🏆 Best Model – Equipment-wise Forecast")
     st.dataframe(pd.DataFrame(forecasts), use_container_width=True, hide_index=True)
+    st.caption(
+        "Accuracy score = 100 − (sMAPE / 2). MAE and RMSE are error measures; lower is better. "
+        "Test evaluation is one-step-ahead using actual preceding months. Forecast is the next "
+        "calendar month's notification count, not a confirmed physical failure prediction."
+    )
 elif selected_eq:
-    st.info("At least two valid notification dates are required for each selected equipment.")
+    st.info("Insufficient data to generate forecasts.")
+
+# ------------------------- PDF REPORT -------------------------
 
 st.subheader(f"📄 Download Detailed {selected_plant} Report")
 st.write(f"The PDF contains detailed analysis for **{selected_plant}** only.")
-pdf_bytes = pdf_report(plant_df, selected_plant, forecasts)
+pdf_bytes = pdf_report(plant_df, selected_plant, forecasts, model_results)
 safe_filename = re.sub(r"[^A-Za-z0-9_-]+", "_", str(selected_plant)).strip("_") or "Plant"
 st.download_button(
-    "⬇️ Download Plant PDF Report",
-    data=pdf_bytes,
+    "⬇️ Download Plant PDF Report", data=pdf_bytes,
     file_name=f"{safe_filename}_SAP_Notification_Report.pdf",
-    mime="application/pdf",
-    type="primary",
+    mime="application/pdf", type="primary"
 )
+
