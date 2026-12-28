@@ -11,7 +11,8 @@ from reportlab.lib import colors
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.enums import TA_CENTER
 from sklearn.linear_model import LinearRegression, Ridge
-from sklearn.ensemble import RandomForestRegressor, ExtraTreesRegressor, GradientBoostingRegressor, HistGradientBoostingRegressor
+from sklearn.ensemble import RandomForestRegressor, ExtraTreesRegressor
+from sklearn.ensemble import GradientBoostingRegressor, HistGradientBoostingRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 
 st.set_page_config(page_title="NTPC SAP Notifications Analysis", page_icon="📊", layout="wide")
@@ -346,6 +347,110 @@ st.subheader(f"⚙️ Equipment-wise Notifications – {selected_plant}")
 eq = plant_df["equipment"].value_counts().rename_axis("Equipment").reset_index(name="Count")
 eq["Interval (weeks)"] = np.where(eq["Count"] > 0, (520 / eq["Count"]).round().astype(int), 0)
 st.dataframe(eq.head(20), use_container_width=True, hide_index=True)
+
+ef make_features(series):
+    x = pd.DataFrame(index=series.index)
+    for lag in (1, 2, 3):
+        x[f"lag{lag}"] = series.shift(lag)
+    x["avg3"] = series.shift(1).rolling(3).mean()
+    x["month_sin"] = np.sin(2 * np.pi * series.index.month / 12)
+    x["month_cos"] = np.cos(2 * np.pi * series.index.month / 12)
+    x["trend"] = np.arange(len(series))
+    return x
+
+
+def forecast_equipment(plant_df, equipment):
+    dates = plant_df.loc[
+        plant_df["equipment"] == equipment, "Notif.date"
+    ].dropna().sort_values()
+
+    if len(dates) < 12:
+        return [], None
+
+    monthly = pd.Series(
+        1, index=pd.DatetimeIndex(dates)
+    ).resample("MS").sum().asfreq("MS", fill_value=0)
+
+    X = make_features(monthly)
+    valid = X.notna().all(axis=1)
+    X, y = X.loc[valid], monthly.loc[valid]
+
+    if len(X) < 8:
+        return [], None
+
+    split = int(len(X) * 0.80)
+    if split < 4 or len(X) - split < 2:
+        return [], None
+
+    X_train, X_test = X.iloc[:split], X.iloc[split:]
+    y_train, y_test = y.iloc[:split], y.iloc[split:]
+
+    models = {
+        "Linear Regression": LinearRegression(),
+        "Ridge Regression": Ridge(alpha=1),
+        "Random Forest": RandomForestRegressor(
+            n_estimators=100, max_depth=5, random_state=42
+        ),
+        "Extra Trees": ExtraTreesRegressor(
+            n_estimators=100, max_depth=5, random_state=42
+        ),
+        "Gradient Boosting": GradientBoostingRegressor(
+            n_estimators=100, max_depth=2, random_state=42
+        ),
+        "Hist Gradient Boosting": HistGradientBoostingRegressor(
+            max_iter=100, max_leaf_nodes=10, random_state=42
+        )
+    }
+
+    results = []
+
+    for name, model in models.items():
+        model.fit(X_train, y_train)
+        pred = np.maximum(model.predict(X_test), 0)
+
+        mae = mean_absolute_error(y_test, pred)
+        rmse = np.sqrt(mean_squared_error(y_test, pred))
+        smape = np.mean(
+            200 * np.abs(y_test.to_numpy() - pred) /
+            (np.abs(y_test.to_numpy()) + np.abs(pred) + 1e-8)
+        )
+
+        results.append({
+            "Equipment": equipment,
+            "Model": name,
+            "MAE": round(mae, 2),
+            "RMSE": round(rmse, 2),
+            "sMAPE (%)": round(smape, 2),
+            "Accuracy (%)": round(max(0, 100 - smape / 2), 2)
+        })
+
+    best = min(results, key=lambda r: r["MAE"])
+    best_model = models[best["Model"]]
+    best_model.fit(X, y)
+
+    next_month = monthly.index[-1] + pd.offsets.MonthBegin(1)
+
+    future = pd.DataFrame([{
+        "lag1": monthly.iloc[-1],
+        "lag2": monthly.iloc[-2],
+        "lag3": monthly.iloc[-3],
+        "avg3": monthly.iloc[-3:].mean(),
+        "month_sin": np.sin(2 * np.pi * next_month.month / 12),
+        "month_cos": np.cos(2 * np.pi * next_month.month / 12),
+        "trend": len(monthly)
+    }])
+
+    predicted = max(0, float(best_model.predict(future)[0]))
+
+    forecast = {
+        "Equipment": equipment,
+        "Best Model": best["Model"],
+        "Forecast Accuracy (%)": best["Accuracy (%)"],
+        "Next Month Defects": round(predicted, 1)
+    }
+
+    return results, forecast
+
 
 st.subheader(f"🔮 Multi-Model Equipment Defect Forecast – {selected_plant}")
 selected_eq = st.multiselect(
