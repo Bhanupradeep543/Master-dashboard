@@ -14,7 +14,7 @@ st.markdown("---")
 
 st.info("Select any module below to access its dashboard.")
 
-col1, col2, col3 = st.columns(3)
+col1, col2, col3, col4 = st.columns(4)
 
 with col1:
     st.markdown("### 📋 Notifications & Site Observations")
@@ -45,6 +45,17 @@ with col3:
     )
     st.page_link(
         "pages/3_SAP_Notifications_Analysis.py",
+        label="click here",
+        use_container_width=True
+    )
+with col4:
+    st.markdown("### 📊 SAP Notification Analysis")
+    st.write(
+        "Analyse vibrations, "
+        "yearly trends and estimated next defects."
+    )
+    st.page_link(
+        "pages/vibrations_forecast.py",
         label="click here",
         use_container_width=True
     )
