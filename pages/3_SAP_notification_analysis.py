@@ -479,3 +479,86 @@ st.caption(
     "It avoids repeated model training, so it should run much faster. "
     "The list indicates likely notification occurrence, not a confirmed failure."
 )
+
+# ------------------------- RESTORED DETAILED ANALYSIS & SELECTED-EQUIPMENT FORECAST -------------------------
+
+valid_plant_dates = plant_df["Notif.date"].dropna()
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("Notifications", f"{len(plant_df):,}")
+c2.metric("Equipment", f"{plant_df['equipment'].nunique():,}")
+c3.metric("First Notification", valid_plant_dates.min().strftime("%d-%m-%Y") if not valid_plant_dates.empty else "N/A")
+c4.metric("Last Notification", valid_plant_dates.max().strftime("%d-%m-%Y") if not valid_plant_dates.empty else "N/A")
+
+st.subheader(f"📊 Defect Category Analysis – {selected_plant}")
+detail = defect_summary(plant_df)
+detail["Percentage"] = np.where(len(plant_df), (detail["Count"] / len(plant_df) * 100).round(2), 0)
+st.dataframe(detail, use_container_width=True, hide_index=True)
+st.bar_chart(detail.set_index("Defect Category")["Count"])
+
+st.subheader(f"📅 Year-wise Defect Trends – {selected_plant}")
+years = sorted(valid_plant_dates.dt.year.unique())
+yearly_rows = [["Defect Category"] + [str(y) for y in years]]
+for category, pattern in PATTERNS.items():
+    temp = plant_df[plant_df["Description"].str.contains(pattern, case=False, na=False, regex=True)]
+    yearly_rows.append([category] + [int((temp["Notif.date"].dt.year == y).sum()) for y in years])
+st.dataframe(pd.DataFrame(yearly_rows[1:], columns=yearly_rows[0]),
+             use_container_width=True, hide_index=True)
+
+st.subheader(f"📈 Detailed Category-wise Yearly Trends – {selected_plant}")
+for category, pattern in PATTERNS.items():
+    temp = plant_df[plant_df["Description"].str.contains(pattern, case=False, na=False, regex=True)]
+    yearly = temp.groupby(temp["Notif.date"].dt.year).size().reindex(years, fill_value=0)
+    st.markdown(f"**{category}** — Total: {len(temp):,} notifications")
+    if len(years):
+        st.bar_chart(yearly.rename("Notifications"))
+    else:
+        st.info("No valid year-wise data available.")
+
+st.subheader(f"⚙️ Equipment-wise Notifications – {selected_plant}")
+eq = plant_df["equipment"].value_counts().rename_axis("Equipment").reset_index(name="Count")
+eq["Interval (weeks)"] = np.where(eq["Count"] > 0, (520 / eq["Count"]).round().astype(int), 0)
+st.dataframe(eq.head(20), use_container_width=True, hide_index=True)
+
+# ------------------------- MULTI-MODEL FORECASTING -------------------------
+
+st.subheader(f"🔮 Multi-Model Equipment Defect Forecast – {selected_plant}")
+selected_eq = st.multiselect(
+    "Select equipment for defect forecasting", eq["Equipment"].tolist(),
+    key=f"sap_eq_forecast_{selected_plant}"
+)
+
+model_results, forecasts = [], []
+for equipment in selected_eq:
+    results, forecast = forecast_equipment(plant_df, equipment)
+    if results:
+        model_results.extend(results)
+        forecasts.append(forecast)
+    else:
+        st.warning(f"{equipment}: Insufficient historical data for model training/testing.")
+
+if model_results:
+    performance = pd.DataFrame(model_results).sort_values(["Equipment", "MAE"])
+    st.subheader("📊 Model-wise Forecast Performance (Chronological 80:20 Split)")
+    st.dataframe(performance, use_container_width=True, hide_index=True)
+
+    st.subheader("🏆 Best Model – Equipment-wise Forecast")
+    st.dataframe(pd.DataFrame(forecasts), use_container_width=True, hide_index=True)
+    st.caption(
+        "Accuracy score = 100 − (sMAPE / 2). MAE and RMSE are error measures; lower is better. "
+        "Test evaluation is one-step-ahead using actual preceding months. Forecast is the next "
+        "calendar month's notification count, not a confirmed physical failure prediction."
+    )
+elif selected_eq:
+    st.info("Insufficient data to generate forecasts.")
+
+# ------------------------- PDF REPORT -------------------------
+
+st.subheader(f"📄 Download Detailed {selected_plant} Report")
+st.write(f"The PDF contains detailed analysis for **{selected_plant}** only.")
+pdf_bytes = pdf_report(plant_df, selected_plant, forecasts, model_results)
+safe_filename = re.sub(r"[^A-Za-z0-9_-]+", "_", str(selected_plant)).strip("_") or "Plant"
+st.download_button(
+    "⬇️ Download Plant PDF Report", data=pdf_bytes,
+    file_name=f"{safe_filename}_SAP_Notification_Report.pdf",
+    mime="application/pdf", type="primary"
+)
