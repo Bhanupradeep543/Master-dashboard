@@ -60,15 +60,32 @@ def load_data(file_bytes, sheet_name):
     df["Measurement Point"] = df["Measurement Point"].str.strip('"')
     df["Unit"] = df["Unit"].replace({"um": "µm"})
 
-    df = df[
-        df["Description"].str.contains("Vib.", case=False, na=False, regex=False)
+    # Build the filter separately and force every missing Boolean result
+    # to False. This prevents: "boolean value of NA is ambiguous".
+    valid_rows = (
+        df["Description"].str.contains(
+            "Vib.", case=False, na=False, regex=False
+        )
         & df["Measurement Point"].notna()
-        & df["Measurement Point"].ne("")
+        & df["Measurement Point"].fillna("").ne("")
         & df["Unit"].isin(["mm/s", "µm"])
         & df["Date"].notna()
         & df["Vibration"].notna()
-    ].copy()
+    )
 
+    # Nullable pandas string columns can produce pd.NA in Boolean masks.
+    valid_rows = valid_rows.fillna(False).astype(bool)
+    df = df.loc[valid_rows].copy()
+
+    # Convert identifier columns to ordinary strings after removing blanks.
+    df["Description"] = df["Description"].astype(str).str.strip()
+    df["Measurement Point"] = (
+        df["Measurement Point"].astype(str).str.strip().str.strip('"')
+    )
+    df["Unit"] = df["Unit"].astype(str).str.strip()
+
+    df["Vibration"] = pd.to_numeric(df["Vibration"], errors="coerce")
+    df = df.dropna(subset=["Date", "Vibration"])
     return df.sort_values("Date").reset_index(drop=True)
 
 
