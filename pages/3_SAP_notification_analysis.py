@@ -75,97 +75,55 @@ def make_weekly_features(series):
     return x
 
 
-def forecast_equipment_next_week(plant_df, equipment):
-    """Predict whether equipment is likely to generate >=1 notification next week."""
-    dates = plant_df.loc[plant_df["equipment"].eq(equipment), "Notif.date"].dropna().sort_values()
-    if dates.empty:
-        return [], {"Equipment": equipment, "Reason": "No valid notification dates."}
+def forecast_all_equipment_next_week(plant_df, top_n=10):
+    """
+    Fast top-N ranking using weekly notification occurrence patterns.
+    Avoids fitting multiple ML models separately for every equipment.
+    """
+    work = plant_df[["equipment", "Notif.date"]].dropna().copy()
+    work["equipment"] = work["equipment"].astype(str).str.strip()
+    work = work[work["equipment"].ne("")]
+    if work.empty:
+        return pd.DataFrame()
 
-    weekly_counts = pd.Series(1, index=pd.DatetimeIndex(dates)).resample(
-        "W-MON", label="left", closed="left"
-    ).sum()
-    if weekly_counts.empty:
-        return [], {"Equipment": equipment, "Reason": "No weekly history available."}
+    # Convert each notification date to its Monday-start week.
+    work["Week"] = work["Notif.date"].dt.to_period("W-SUN").dt.start_time
 
-    weekly_index = pd.date_range(weekly_counts.index.min(), weekly_counts.index.max(), freq="W-MON")
-    weekly_counts = weekly_counts.reindex(weekly_index, fill_value=0)
-    weekly_event = (weekly_counts > 0).astype(int)
-    if len(weekly_event) < 30:
-        return [], {"Equipment": equipment, "Reason": f"Only {len(weekly_event)} weekly observations; at least 30 recommended."}
+    # Binary weekly event: 1 if at least one notification occurred.
+    weekly = (
+        work.drop_duplicates(["equipment", "Week"])
+            .assign(Event=1)
+            .pivot(index="Week", columns="equipment", values="Event")
+            .fillna(0)
+            .sort_index()
+    )
+    if weekly.empty:
+        return pd.DataFrame()
 
-    # Features from week t predict whether week t+1 contains a notification.
-    X_all = make_weekly_features(weekly_event.astype(float))
-    y_all = weekly_event.shift(-1)
-    valid = X_all.notna().all(axis=1) & y_all.notna()
-    X, y = X_all.loc[valid], y_all.loc[valid].astype(int)
-    if len(X) < 20:
-        return [], {"Equipment": equipment, "Reason": "Insufficient usable weekly observations."}
+    full_weeks = pd.date_range(weekly.index.min(), weekly.index.max(), freq="W-MON")
+    weekly = weekly.reindex(full_weeks, fill_value=0)
 
-    split = int(len(X) * 0.80)
-    if split < 12 or len(X) - split < 4:
-        return [], {"Equipment": equipment, "Reason": "Insufficient data for chronological validation."}
-    X_train, X_test = X.iloc[:split], X.iloc[split:]
-    y_train, y_test = y.iloc[:split], y.iloc[split:]
+    # Exclude equipment with fewer than two notification-active weeks.
+    weekly = weekly.loc[:, weekly.sum(axis=0) >= 2]
+    if weekly.empty:
+        return pd.DataFrame()
 
-    models = {
-        "Logistic Regression": LogisticRegression(class_weight="balanced", max_iter=1000, random_state=42),
-        "Random Forest Classifier": RandomForestClassifier(n_estimators=180, max_depth=5, min_samples_leaf=2, class_weight="balanced", random_state=42, n_jobs=-1),
-        "Extra Trees Classifier": ExtraTreesClassifier(n_estimators=180, max_depth=5, min_samples_leaf=2, class_weight="balanced", random_state=42, n_jobs=-1),
-        "Gradient Boosting Classifier": GradientBoostingClassifier(n_estimators=100, max_depth=2, learning_rate=0.05, random_state=42),
-        "Hist Gradient Boosting Classifier": HistGradientBoostingClassifier(max_iter=100, max_leaf_nodes=10, random_state=42)
-    }
-    results, fitted = [], {}
-    if y_train.nunique() >= 2:
-        for name, model in models.items():
-            try:
-                model.fit(X_train, y_train)
-                pred = model.predict(X_test)
-                results.append({"Equipment": equipment, "Model": name,
-                                "F1 Score": round(float(f1_score(y_test, pred, zero_division=0)), 3),
-                                "Balanced Accuracy": round(float(balanced_accuracy_score(y_test, pred)), 3)})
-                fitted[name] = model
-            except Exception:
-                pass
+    recent4 = weekly.tail(4).mean(axis=0)
+    recent12 = weekly.tail(12).mean(axis=0)
+    ewma = weekly.ewm(span=8, adjust=False).mean().iloc[-1]
 
-    latest_features = make_weekly_features(weekly_event.astype(float)).iloc[[-1]]
-    if latest_features.isna().any(axis=None):
-        return [], {"Equipment": equipment, "Reason": "Insufficient recent weekly history."}
+    # Higher weight on recent activity; score is used only for ranking.
+    score = 0.50 * ewma + 0.30 * recent4 + 0.20 * recent12
 
-    if fitted:
-        best = max(results, key=lambda r: (r["F1 Score"], r["Balanced Accuracy"]))
-        model = models[best["Model"]]
-        model.fit(X, y)
-        probability = float(model.predict_proba(latest_features[X.columns])[0][1])
-        best_name = best["Model"]
-    else:
-        # Fallback for equipment whose training history contains only one class.
-        recent = weekly_event.tail(12).to_numpy(dtype=float)
-        weights = np.arange(1, len(recent) + 1, dtype=float)
-        probability = float((recent * weights).sum() / weights.sum())
-        best_name = "Recency-weighted historical pattern"
-        results = [{"Equipment": equipment, "Model": best_name, "F1 Score": np.nan, "Balanced Accuracy": np.nan}]
-
-    # Binary decision: likely means estimated probability >= 35%.
-    return results, {"Equipment": equipment, "Likely Next Week": probability >= 0.35,
-                     "Probability": round(probability, 4), "Best Model": best_name}
-
-
-def forecast_all_equipment_next_week(plant_df):
-    equipment_names = sorted(plant_df.loc[
-        plant_df["equipment"].astype(str).str.strip().ne(""), "equipment"
-    ].dropna().astype(str).unique())
-    all_results, forecasts, skipped = [], [], []
-    for equipment in equipment_names:
-        results, forecast = forecast_equipment_next_week(plant_df, equipment)
-        if results:
-            all_results.extend(results)
-            forecasts.append(forecast)
-        elif forecast:
-            skipped.append(forecast)
-    forecast_df = pd.DataFrame(forecasts)
-    if not forecast_df.empty:
-        forecast_df = forecast_df.sort_values(["Likely Next Week", "Probability"], ascending=[False, False]).reset_index(drop=True)
-    return forecast_df, pd.DataFrame(all_results), pd.DataFrame(skipped)
+    result = pd.DataFrame({
+        "Equipment": score.index.astype(str),
+        "Likelihood Score": score.values,
+        "Recent 4-Week Activity": recent4.reindex(score.index).values,
+        "Recent 12-Week Activity": recent12.reindex(score.index).values
+    })
+    result = result.sort_values("Likelihood Score", ascending=False).head(top_n).reset_index(drop=True)
+    result.insert(0, "Rank", range(1, len(result) + 1))
+    return result
 
 
 def style_table(table):
@@ -472,40 +430,52 @@ st.success(f"Detailed analysis displayed for: {selected_plant}")
 
 # ------------------------- AUTOMATIC ALL-EQUIPMENT NEXT-WEEK FORECAST -------------------------
 
-st.header("🗓️ Likely Equipment Notifications — Upcoming Week")
-st.caption("A binary ML model checks whether each equipment is likely to generate at least one SAP notification next week.")
+st.header("🗓️ Top 10 Likely Equipment Notifications — Upcoming Week")
+st.caption(
+    "Top 10 equipment ranked using recent weekly SAP notification occurrence patterns."
+)
 
-with st.spinner("Analysing weekly notification occurrence patterns for all equipment..."):
-    next_week_forecast, weekly_model_performance, weekly_skipped = forecast_all_equipment_next_week(plant_df)
+with st.spinner("Identifying the top 10 likely equipment..."):
+    top_equipment = forecast_all_equipment_next_week(plant_df, top_n=10)
 
-if not next_week_forecast.empty:
+if not top_equipment.empty:
     latest_date = plant_df["Notif.date"].dropna().max().normalize()
     forecast_start = latest_date + pd.Timedelta(days=1)
     forecast_end = forecast_start + pd.Timedelta(days=6)
-    st.info(f"Forecast period: **{forecast_start:%d-%m-%Y} to {forecast_end:%d-%m-%Y}** | Historical data through: **{latest_date:%d-%m-%Y}**")
 
-    likely_equipment = next_week_forecast[next_week_forecast["Likely Next Week"]].copy()
-    st.subheader("🔮 Equipment likely to have SAP notifications next week")
-    if likely_equipment.empty:
-        st.warning("No equipment crossed the model's likelihood threshold for next week. This does not mean notifications or failures are impossible.")
-    else:
-        display_df = pd.DataFrame({
-            "S. No.": range(1, len(likely_equipment) + 1),
-            "Likely equipment": likely_equipment["Equipment"].astype(str),
-            "Prediction": ["Possible SAP notification next week"] * len(likely_equipment)
-        })
-        st.dataframe(display_df, use_container_width=True, hide_index=True)
-        st.download_button("Download likely equipment list", display_df.to_csv(index=False).encode("utf-8"),
-                           f"{selected_plant}_Likely_Equipment_Next_Week.csv", "text/csv")
+    st.info(
+        f"Upcoming period: **{forecast_start:%d-%m-%Y} to {forecast_end:%d-%m-%Y}** "
+        f"| Historical data through: **{latest_date:%d-%m-%Y}**"
+    )
 
-    with st.expander("View model validation performance"):
-        st.dataframe(weekly_model_performance, use_container_width=True, hide_index=True)
-    if not weekly_skipped.empty:
-        with st.expander("Equipment excluded due to insufficient history"):
-            st.dataframe(weekly_skipped, use_container_width=True, hide_index=True)
-    st.caption("This predicts the likelihood of at least one notification per equipment. It does not predict exact notification descriptions or defect categories.")
+    display_df = pd.DataFrame({
+        "Rank": top_equipment["Rank"],
+        "Likely equipment": top_equipment["Equipment"],
+        "Forecast": ["Possible SAP notification next week"] * len(top_equipment)
+    })
+    st.subheader("🔮 Top 10 equipment likely to generate notifications")
+    st.dataframe(display_df, use_container_width=True, hide_index=True)
+
+    st.download_button(
+        "Download top 10 likely equipment",
+        display_df.to_csv(index=False).encode("utf-8"),
+        f"{selected_plant}_Top_10_Likely_Equipment_Next_Week.csv",
+        "text/csv"
+    )
+
+    with st.expander("View supporting likelihood scores"):
+        diagnostic = top_equipment.copy()
+        for col in ["Likelihood Score", "Recent 4-Week Activity", "Recent 12-Week Activity"]:
+            diagnostic[col] = (diagnostic[col] * 100).round(1)
+        st.dataframe(diagnostic, use_container_width=True, hide_index=True)
 else:
-    st.warning("No equipment could be assessed. At least 30 weekly observations per equipment are recommended.")
-    if not weekly_skipped.empty:
-        with st.expander("Equipment excluded due to insufficient history"):
-            st.dataframe(weekly_skipped, use_container_width=True, hide_index=True)
+    st.warning(
+        "Not enough notification history to rank equipment. "
+        "At least two notification-active weeks per equipment are required."
+    )
+
+st.caption(
+    "This fast version ranks equipment using a recency-weighted weekly occurrence score. "
+    "It avoids repeated model training, so it should run much faster. "
+    "The list indicates likely notification occurrence, not a confirmed failure."
+)
