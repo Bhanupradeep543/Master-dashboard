@@ -56,6 +56,104 @@ def yearly_category_data(df, pattern):
             .rename(columns={"Notif.date": "Year"}))
 
 
+
+def upcoming_week_forecast_all_equipment(plant_df, lookback_weeks=8):
+    """
+    Forecast possible notification volume for every equipment item without
+    requiring equipment selection. Uses the last 8 complete calendar weeks
+    as a transparent short-term baseline. Forecast is a planning indicator,
+    not a prediction of confirmed failures.
+    """
+    valid = plant_df.dropna(subset=["Notif.date"]).copy()
+    valid = valid[valid["equipment"].astype(str).str.strip().ne("")]
+    if valid.empty:
+        return pd.DataFrame(), pd.DataFrame(), None
+
+    latest_date = valid["Notif.date"].max().normalize()
+    # Anchor forecast to the next 7-day period after the latest data date.
+    forecast_start = latest_date + pd.Timedelta(days=1)
+    forecast_end = forecast_start + pd.Timedelta(days=6)
+
+    # Build a continuous weekly series ending in the latest week represented
+    # by the data, then use the recent weekly average as the baseline.
+    valid["Week"] = valid["Notif.date"].dt.to_period("W-SUN").dt.start_time
+
+    equipment_rows = []
+    for equipment, group in valid.groupby("equipment"):
+        weekly = group.groupby("Week").size().sort_index()
+        if weekly.empty:
+            continue
+
+        full_index = pd.date_range(
+            weekly.index.min(), weekly.index.max(), freq="W-MON"
+        )
+        weekly = weekly.reindex(full_index, fill_value=0)
+
+        recent = weekly.tail(lookback_weeks)
+        expected = float(recent.mean()) if len(recent) else 0.0
+        # Round up only when expected volume is meaningfully above zero;
+        # retain decimal expectation in the table for transparency.
+        equipment_rows.append({
+            "Equipment": str(equipment),
+            "Notifications in Last 8 Weeks": int(recent.sum()),
+            "Average Notifications / Week": round(expected, 2),
+            "Expected Notifications Next 7 Days": round(expected, 2),
+            "Forecast Basis": f"Mean of last {len(recent)} calendar weeks"
+        })
+
+    equipment_forecast = pd.DataFrame(equipment_rows)
+    if not equipment_forecast.empty:
+        equipment_forecast = equipment_forecast.sort_values(
+            "Expected Notifications Next 7 Days", ascending=False
+        ).reset_index(drop=True)
+
+    # Category-level outlook based on all descriptions, also without equipment selection.
+    category_rows = []
+    for category, pattern in PATTERNS.items():
+        category_data = valid[
+            valid["Description"].str.contains(pattern, case=False, na=False, regex=True)
+        ]
+        if category_data.empty:
+            expected = 0.0
+            recent_total = 0
+            weeks_used = 0
+        else:
+            weekly_cat = category_data.groupby(
+                category_data["Notif.date"].dt.to_period("W-SUN").dt.start_time
+            ).size().sort_index()
+            full_index = pd.date_range(
+                weekly_cat.index.min(), weekly_cat.index.max(), freq="W-MON"
+            )
+            weekly_cat = weekly_cat.reindex(full_index, fill_value=0)
+            recent_cat = weekly_cat.tail(lookback_weeks)
+            expected = float(recent_cat.mean()) if len(recent_cat) else 0.0
+            recent_total = int(recent_cat.sum())
+            weeks_used = len(recent_cat)
+
+        category_rows.append({
+            "Defect Category": category,
+            "Notifications in Recent Weeks": recent_total,
+            "Expected Notifications Next 7 Days": round(expected, 2),
+            "Forecast Basis": f"Mean of last {weeks_used} calendar weeks"
+        })
+
+    category_forecast = pd.DataFrame(category_rows).sort_values(
+        "Expected Notifications Next 7 Days", ascending=False
+    ).reset_index(drop=True)
+
+    total_expected = (
+        float(equipment_forecast["Expected Notifications Next 7 Days"].sum())
+        if not equipment_forecast.empty else 0.0
+    )
+    info = {
+        "start": forecast_start,
+        "end": forecast_end,
+        "total": round(total_expected, 2),
+        "data_through": latest_date
+    }
+    return equipment_forecast, category_forecast, info
+
+
 def style_table(table):
     table.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#404040")),
@@ -357,6 +455,68 @@ if selected_plant == "-- Select Plant --":
 
 plant_df = data[data["Plant"] == selected_plant].copy()
 st.success(f"Detailed analysis displayed for: {selected_plant}")
+
+# ------------------------- AUTOMATIC UPCOMING-WEEK OUTLOOK -------------------------
+
+st.header("🗓️ Upcoming 7-Day Possible Notifications — All Equipment")
+st.caption(
+    "This section automatically analyses every equipment item in the selected plant. "
+    "No equipment selection is required. Forecast is based on recent weekly notification frequency."
+)
+
+weekly_equipment, weekly_categories, weekly_info = upcoming_week_forecast_all_equipment(
+    plant_df, lookback_weeks=8
+)
+
+if weekly_info is None:
+    st.warning("No valid notification dates/equipment are available for weekly forecasting.")
+else:
+    st.info(
+        f"Forecast window: **{weekly_info['start']:%d-%m-%Y} to "
+        f"{weekly_info['end']:%d-%m-%Y}** | "
+        f"Historical data considered through: **{weekly_info['data_through']:%d-%m-%Y}**"
+    )
+    wc1, wc2, wc3 = st.columns(3)
+    wc1.metric("Expected notifications (all equipment)", f"{weekly_info['total']:.1f}")
+    wc2.metric("Equipment analysed", f"{len(weekly_equipment):,}")
+    wc3.metric("Defect categories analysed", f"{len(weekly_categories):,}")
+
+    st.subheader("⚠️ Equipment with highest expected notification frequency")
+    if not weekly_equipment.empty:
+        st.dataframe(
+            weekly_equipment.head(20),
+            use_container_width=True,
+            hide_index=True
+        )
+        st.bar_chart(
+            weekly_equipment.head(15).set_index("Equipment")[
+                "Expected Notifications Next 7 Days"
+            ]
+        )
+        st.download_button(
+            "Download all-equipment weekly outlook (CSV)",
+            weekly_equipment.to_csv(index=False).encode("utf-8"),
+            f"{selected_plant}_Upcoming_Week_All_Equipment.csv",
+            "text/csv"
+        )
+    else:
+        st.info("No equipment records are available for the weekly outlook.")
+
+    st.subheader("🔧 Possible defect categories in the upcoming 7 days")
+    st.dataframe(
+        weekly_categories,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.warning(
+        "Interpretation: these are expected notification counts estimated from the "
+        "recent 8-week average, not confirmed future SAP notifications or guaranteed "
+        "equipment failures. A value such as 0.75 means an average expectation of "
+        "0.75 notifications in the 7-day period. The forecast window is anchored to "
+        "the latest notification date in the uploaded data; refresh the workbook to "
+        "keep the outlook current."
+    )
 valid_plant_dates = plant_df["Notif.date"].dropna()
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Notifications", f"{len(plant_df):,}")
