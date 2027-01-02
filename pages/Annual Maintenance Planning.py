@@ -61,6 +61,10 @@ def db():
 
 CON = db()
 
+def query(sql, params=()):
+    """Run a read-only SQL query and return its result as a DataFrame."""
+    return pd.read_sql_query(sql, CON, params=params)
+
 # ------------------------- Helpers -------------------------
 def parse_frequency(value):
     """Return recurrence intervals in weeks. Annual frequencies are represented by 52."""
